@@ -1,0 +1,64 @@
+import type { VercelRequest, VercelResponse } from '@vercel/node'
+import { getDB, getAuthUser, cors, err } from '../_utils'
+import { las, ratings, shiftAssignments, shifts } from '../../src/lib/schema'
+import { eq, avg, count, sql } from 'drizzle-orm'
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  cors(res)
+  if (req.method === 'OPTIONS') return res.status(200).end()
+
+  const db = getDB()
+  const type = req.query.type as string
+
+  // Public: active shift LAs
+  if (req.method === 'GET' && type === 'active-shift') {
+    const activeShift = await db.select().from(shifts).where(eq(shifts.isActive, true)).limit(1)
+    if (!activeShift.length) return res.json([])
+    const assigned = await db.select({ la: las })
+      .from(shiftAssignments)
+      .innerJoin(las, eq(shiftAssignments.laId, las.id))
+      .where(eq(shiftAssignments.shiftId, activeShift[0].id))
+    const ratingsData = await db.select({ laId: ratings.laId, avg: avg(ratings.stars), cnt: count() })
+      .from(ratings).groupBy(ratings.laId)
+    const rMap = new Map(ratingsData.map(r => [r.laId, { avg: parseFloat(r.avg || '0'), count: r.cnt }]))
+    return res.json(assigned.map(r => ({ ...r.la, avgRating: rMap.get(r.la.id)?.avg || 0, ratingCount: rMap.get(r.la.id)?.count || 0 })))
+  }
+
+  // Public: all active LAs
+  if (req.method === 'GET' && !type) {
+    const user = await getAuthUser(req)
+    if (user && (user.role === 'admin' || user.role === 'la')) {
+      const all = await db.select().from(las)
+      return res.json(all)
+    }
+    const all = await db.select().from(las).where(eq(las.active, true))
+    const ratingsData = await db.select({ laId: ratings.laId, avg: avg(ratings.stars), cnt: count() })
+      .from(ratings).groupBy(ratings.laId)
+    const rMap = new Map(ratingsData.map(r => [r.laId, { avg: parseFloat(r.avg || '0'), count: r.cnt }]))
+    return res.json(all.map(la => ({ ...la, avgRating: rMap.get(la.id)?.avg || 0, ratingCount: rMap.get(la.id)?.count || 0 })))
+  }
+
+  // LA: my ratings
+  if (req.method === 'GET' && type === 'my-ratings') {
+    const user = await getAuthUser(req)
+    if (!user || (user.role !== 'la' && user.role !== 'admin')) return err(res, 403, 'Forbidden')
+    const laId = user.laId
+    if (!laId) return err(res, 400, 'LA IDが設定されていません')
+    const myRatings = await db.select().from(ratings).where(eq(ratings.laId, laId))
+    const total = myRatings.length
+    const avgVal = total > 0 ? myRatings.reduce((s, r) => s + r.stars, 0) / total : 0
+    return res.json({ avg: avgVal, count: total, ratings: myRatings })
+  }
+
+  // Admin: CRUD
+  const user = await getAuthUser(req)
+  if (!user || user.role !== 'admin') return err(res, 403, 'Forbidden')
+
+  if (req.method === 'POST') {
+    const { name, major, expertise, bio } = req.body
+    const [la] = await db.insert(las).values({ name, major, expertise, bio: bio || '' }).returning()
+    return res.json(la)
+  }
+
+  return err(res, 405, 'Method not allowed')
+}

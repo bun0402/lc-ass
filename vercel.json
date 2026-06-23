@@ -1,0 +1,102 @@
+import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { useAuth } from '../hooks/useAuth'
+import { BookOpen } from 'lucide-react'
+
+type Mode = 'login' | 'register'
+
+export default function LoginPage() {
+  const { signIn, signUp } = useAuth()
+  const navigate = useNavigate()
+  const [mode, setMode] = useState<Mode>('login')
+  const [form, setForm] = useState({ email: '', name: '', password: '' })
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  const handleSubmit = async () => {
+    setError('')
+    if (!form.email || !form.password) { setError('メールアドレスとパスワードを入力してください'); return }
+    if (mode === 'register' && !form.name) { setError('名前を入力してください'); return }
+    if (mode === 'register' && form.password.length < 8) { setError('パスワードは8文字以上にしてください'); return }
+    setLoading(true)
+    try {
+      if (mode === 'login') {
+        await signIn(form.email, form.password)
+      } else {
+        await signUp(form.email, form.password, form.name)
+      }
+      // ロールに応じてリダイレクト（useAuthのuserが更新されるまで少し待つ）
+      setTimeout(async () => {
+        const { supabase } = await import('../lib/supabase')
+        const { data: { session } } = await supabase.auth.getSession()
+        if (session) {
+          const res = await fetch('/api/users?type=me', { headers: { Authorization: `Bearer ${session.access_token}` } })
+          const user = await res.json()
+          if (user.role === 'admin') navigate('/admin')
+          else if (user.role === 'la') navigate('/la')
+          else navigate('/')
+        }
+      }, 500)
+    } catch (e: any) {
+      const msg = e.message || ''
+      if (msg.includes('Invalid login credentials')) setError('メールアドレスまたはパスワードが正しくありません')
+      else if (msg.includes('already registered')) setError('このメールアドレスはすでに登録済みです')
+      else setError(msg || 'エラーが発生しました')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div className="min-h-[80vh] flex items-center justify-center px-4 page-enter">
+      <div className="w-full max-w-sm">
+        <div className="text-center mb-8">
+          <div className="w-12 h-12 bg-sage rounded-xl flex items-center justify-center mx-auto mb-3">
+            <BookOpen size={22} className="text-white" />
+          </div>
+          <h1 className="font-display text-2xl text-ink">学習相談サポート</h1>
+          <p className="text-sm text-ink/50 mt-1">LA・管理者向けログイン</p>
+        </div>
+
+        <div className="card">
+          {/* タブ */}
+          <div className="flex rounded-lg bg-cream p-1 mb-5">
+            {(['login', 'register'] as Mode[]).map(m => (
+              <button key={m} onClick={() => setMode(m)}
+                className={`flex-1 py-1.5 text-sm rounded-md transition-colors font-medium ${mode===m ? 'bg-white text-ink shadow-sm' : 'text-ink/50'}`}>
+                {m === 'login' ? 'ログイン' : '新規登録'}
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-4">
+            {mode === 'register' && (
+              <div>
+                <label className="label">名前</label>
+                <input className="input" placeholder="例：田中 花子" value={form.name}
+                  onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
+                  onKeyDown={e => e.key === 'Enter' && handleSubmit()} />
+              </div>
+            )}
+            <div>
+              <label className="label">メールアドレス</label>
+              <input className="input" type="email" placeholder="example@mail.com" value={form.email}
+                onChange={e => setForm(f => ({ ...f, email: e.target.value }))}
+                onKeyDown={e => e.key === 'Enter' && handleSubmit()} />
+            </div>
+            <div>
+              <label className="label">パスワード{mode === 'register' && '（8文字以上）'}</label>
+              <input className="input" type="password" placeholder="••••••••" value={form.password}
+                onChange={e => setForm(f => ({ ...f, password: e.target.value }))}
+                onKeyDown={e => e.key === 'Enter' && handleSubmit()} />
+            </div>
+            {error && <p className="text-red-500 text-sm">{error}</p>}
+            <button onClick={handleSubmit} disabled={loading} className="btn-primary w-full">
+              {loading ? '処理中...' : mode === 'login' ? 'ログイン' : 'アカウント作成'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

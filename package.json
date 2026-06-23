@@ -1,0 +1,299 @@
+import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../hooks/useAuth';
+import { api } from '../lib/api';
+import { SHIFT_TYPES } from '../lib/constants';
+import StarRating from '../components/StarRating';
+import { Plus, Trash2, ToggleLeft, ToggleRight, Edit2 } from 'lucide-react';
+
+type Tab = 'users' | 'las' | 'shifts' | 'ratings';
+
+interface User { id: string; email: string; name: string; role: string; lastLoginAt: string; laId?: string; }
+interface LA { id: string; name: string; major: string; expertise: string; bio: string; active: boolean; }
+interface Shift { id: string; name: string; type: string; startDate: string; endDate: string; isActive: boolean; assignedLas: LA[]; }
+interface RatingRow { id: string; stars: number; comment: string; createdAt: string; laName: string; laMajor: string; }
+
+export default function AdminPage() {
+  const { user, loading } = useAuth();
+  const navigate = useNavigate();
+  const [tab, setTab] = useState<Tab>('users');
+
+  useEffect(() => {
+    if (!loading && user?.role !== 'admin') navigate('/');
+  }, [user, loading]);
+
+  return (
+    <div className="max-w-5xl mx-auto px-4 py-10 page-enter">
+      <h1 className="font-display text-2xl text-ink mb-6">管理者パネル</h1>
+      <div className="flex gap-1 mb-6 border-b border-cream-dark overflow-x-auto">
+        {(['users', 'las', 'shifts', 'ratings'] as Tab[]).map(t => (
+          <button key={t} onClick={() => setTab(t)}
+            className={`px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors border-b-2 -mb-px ${tab === t ? 'border-sage text-sage' : 'border-transparent text-ink/50 hover:text-ink'}`}>
+            {{ users: 'ユーザー管理', las: 'LA管理', shifts: 'シフト管理', ratings: '評価履歴' }[t]}
+          </button>
+        ))}
+      </div>
+      {tab === 'users' && <UsersTab />}
+      {tab === 'las' && <LAsTab />}
+      {tab === 'shifts' && <ShiftsTab />}
+      {tab === 'ratings' && <RatingsTab />}
+    </div>
+  );
+}
+
+function UsersTab() {
+  const [users, setUsers] = useState<User[]>([]);
+  const [las, setLas] = useState<LA[]>([]);
+  useEffect(() => {
+    api.get<User[]>('/users').then(setUsers);
+    api.get<LA[]>('/las').then(setLas);
+  }, []);
+
+  const changeRole = async (id: string, role: string, laId?: string) => {
+    await api.patch(`/users/${id}/role`, { role, laId });
+    api.get<User[]>('/users').then(setUsers);
+  };
+
+  return (
+    <div className="space-y-3">
+      {users.map(u => (
+        <div key={u.id} className="card flex items-center justify-between gap-4">
+          <div>
+            <p className="font-medium text-sm">{u.name}</p>
+            <p className="text-xs text-ink/40">{u.email}</p>
+            <p className="text-xs text-ink/40">最終ログイン: {u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString('ja-JP') : '—'}</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <select className="input text-xs py-1 w-28"
+              value={u.role}
+              onChange={e => {
+                const role = e.target.value;
+                if (role === 'la') {
+                  const laId = prompt('紐付けるLA IDを入力してください');
+                  if (laId) changeRole(u.id, role, laId);
+                } else {
+                  changeRole(u.id, role);
+                }
+              }}>
+              <option value="user">一般</option>
+              <option value="la">LA</option>
+              <option value="admin">管理者</option>
+            </select>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function LAsTab() {
+  const [las, setLas] = useState<LA[]>([]);
+  const [form, setForm] = useState({ name: '', major: '', expertise: '', bio: '' });
+  const [editId, setEditId] = useState<string | null>(null);
+  const [showForm, setShowForm] = useState(false);
+
+  const fetch = () => api.get<LA[]>('/las').then(setLas);
+  useEffect(() => { fetch(); }, []);
+
+  const submit = async () => {
+    if (editId) {
+      await api.put(`/las/${editId}`, form);
+    } else {
+      await api.post('/las', form);
+    }
+    setForm({ name: '', major: '', expertise: '', bio: '' });
+    setEditId(null); setShowForm(false); fetch();
+  };
+
+  const toggle = async (la: LA) => {
+    await api.put(`/las/${la.id}`, { ...la, active: !la.active });
+    fetch();
+  };
+  const del = async (id: string) => {
+    if (confirm('削除しますか？')) { await api.delete(`/las/${id}`); fetch(); }
+  };
+  const startEdit = (la: LA) => {
+    setForm({ name: la.name, major: la.major, expertise: la.expertise, bio: la.bio || '' });
+    setEditId(la.id); setShowForm(true);
+  };
+
+  return (
+    <div>
+      <div className="flex justify-end mb-4">
+        <button onClick={() => { setShowForm(!showForm); setEditId(null); setForm({ name: '', major: '', expertise: '', bio: '' }); }} className="btn-primary flex items-center gap-1.5 text-sm">
+          <Plus size={14} /> 新規LA登録
+        </button>
+      </div>
+
+      {showForm && (
+        <div className="card mb-6 space-y-4">
+          <h3 className="font-medium text-sm">{editId ? 'LA編集' : '新規LA登録'}</h3>
+          {[['name', '氏名 *'], ['major', '専攻 *'], ['expertise', '対応可能分野（カンマ区切り）*']].map(([k, l]) => (
+            <div key={k}>
+              <label className="label">{l}</label>
+              <input className="input" value={(form as any)[k]} onChange={e => setForm(f => ({ ...f, [k]: e.target.value }))} />
+            </div>
+          ))}
+          <div>
+            <label className="label">自己紹介</label>
+            <textarea className="input resize-none" value={form.bio} onChange={e => setForm(f => ({ ...f, bio: e.target.value }))} />
+          </div>
+          <div className="flex gap-2">
+            <button onClick={submit} className="btn-primary text-sm">保存</button>
+            <button onClick={() => setShowForm(false)} className="btn-secondary text-sm">キャンセル</button>
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-3">
+        {las.map(la => (
+          <div key={la.id} className="card flex items-center justify-between gap-4">
+            <div className="flex-1 min-w-0">
+              <p className="font-medium text-sm">{la.name}</p>
+              <p className="text-xs text-ink/50">{la.major}</p>
+              <p className="text-xs text-ink/40">{la.expertise}</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className={`text-xs px-2 py-0.5 rounded-full ${la.active ? 'bg-sage/10 text-sage' : 'bg-gray-100 text-gray-400'}`}>
+                {la.active ? '有効' : '無効'}
+              </span>
+              <button onClick={() => startEdit(la)} className="text-ink/40 hover:text-ink"><Edit2 size={14} /></button>
+              <button onClick={() => toggle(la)} className="text-ink/40 hover:text-sage">
+                {la.active ? <ToggleRight size={16} /> : <ToggleLeft size={16} />}
+              </button>
+              <button onClick={() => del(la.id)} className="text-ink/40 hover:text-red-500"><Trash2 size={14} /></button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ShiftsTab() {
+  const [shifts, setShifts] = useState<Shift[]>([]);
+  const [las, setLas] = useState<LA[]>([]);
+  const [form, setForm] = useState({ name: '', type: 'spring', startDate: '', endDate: '' });
+  const [showForm, setShowForm] = useState(false);
+  const [assignShiftId, setAssignShiftId] = useState<string | null>(null);
+  const [selectedLaIds, setSelectedLaIds] = useState<string[]>([]);
+
+  const fetch = () => Promise.all([
+    api.get<Shift[]>('/shifts').then(setShifts),
+    api.get<LA[]>('/las').then(setLas),
+  ]);
+  useEffect(() => { fetch(); }, []);
+
+  const create = async () => {
+    await api.post('/shifts', form);
+    setShowForm(false); fetch();
+  };
+  const toggle = async (id: string) => { await api.patch(`/shifts/${id}?action=toggle`); fetch(); };
+  const del = async (id: string) => { if (confirm('削除しますか？')) { await api.delete(`/shifts/${id}`); fetch(); } };
+  const assign = async (id: string) => {
+    await api.post(`/shifts/${id}?action=assign`, { laIds: selectedLaIds });
+    setAssignShiftId(null); fetch();
+  };
+
+  return (
+    <div>
+      <div className="flex justify-end mb-4">
+        <button onClick={() => setShowForm(!showForm)} className="btn-primary flex items-center gap-1.5 text-sm">
+          <Plus size={14} /> 新規シフト
+        </button>
+      </div>
+
+      {showForm && (
+        <div className="card mb-6 space-y-4">
+          <h3 className="font-medium text-sm">新規シフト作成</h3>
+          <div>
+            <label className="label">名称</label>
+            <input className="input" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
+          </div>
+          <div>
+            <label className="label">種別</label>
+            <select className="input" value={form.type} onChange={e => setForm(f => ({ ...f, type: e.target.value }))}>
+              {Object.entries(SHIFT_TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div><label className="label">開始日</label><input type="date" className="input" value={form.startDate} onChange={e => setForm(f => ({ ...f, startDate: e.target.value }))} /></div>
+            <div><label className="label">終了日</label><input type="date" className="input" value={form.endDate} onChange={e => setForm(f => ({ ...f, endDate: e.target.value }))} /></div>
+          </div>
+          <div className="flex gap-2">
+            <button onClick={create} className="btn-primary text-sm">作成</button>
+            <button onClick={() => setShowForm(false)} className="btn-secondary text-sm">キャンセル</button>
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-3">
+        {shifts.map(s => (
+          <div key={s.id} className="card">
+            <div className="flex items-center justify-between gap-4 mb-2">
+              <div>
+                <p className="font-medium text-sm">{s.name}</p>
+                <p className="text-xs text-ink/50">{SHIFT_TYPES[s.type]} · {new Date(s.startDate).toLocaleDateString('ja-JP')} 〜 {new Date(s.endDate).toLocaleDateString('ja-JP')}</p>
+                <div className="flex gap-1 mt-1 flex-wrap">
+                  {s.assignedLas.map(la => (
+                    <span key={la.id} className="text-xs bg-sage/10 text-sage px-2 py-0.5 rounded-full">{la.name}</span>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 flex-shrink-0">
+                <span className={`text-xs px-2 py-0.5 rounded-full ${s.isActive ? 'bg-sage/10 text-sage' : 'bg-gray-100 text-gray-400'}`}>
+                  {s.isActive ? 'アクティブ' : '非アクティブ'}
+                </span>
+                <button onClick={() => { setAssignShiftId(s.id); setSelectedLaIds(s.assignedLas.map(l => l.id)); }} className="btn-secondary text-xs py-1 px-2">LA割当</button>
+                <button onClick={() => toggle(s.id)} className="btn-secondary text-xs py-1 px-2">切替</button>
+                <button onClick={() => del(s.id)} className="text-ink/40 hover:text-red-500"><Trash2 size={14} /></button>
+              </div>
+            </div>
+
+            {assignShiftId === s.id && (
+              <div className="border-t border-cream-dark pt-3 mt-2">
+                <p className="text-xs font-medium text-ink/60 mb-2">LA割り当て（最大3名）</p>
+                <div className="flex flex-wrap gap-2 mb-3">
+                  {las.filter(l => l.active).map(la => (
+                    <label key={la.id} className="flex items-center gap-1.5 text-xs cursor-pointer">
+                      <input type="checkbox" checked={selectedLaIds.includes(la.id)}
+                        onChange={e => {
+                          if (e.target.checked && selectedLaIds.length < 3) setSelectedLaIds(p => [...p, la.id]);
+                          else if (!e.target.checked) setSelectedLaIds(p => p.filter(id => id !== la.id));
+                        }} />
+                      {la.name}
+                    </label>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <button onClick={() => assign(s.id)} className="btn-primary text-xs py-1 px-3">保存</button>
+                  <button onClick={() => setAssignShiftId(null)} className="btn-secondary text-xs py-1 px-2">キャンセル</button>
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function RatingsTab() {
+  const [ratings, setRatings] = useState<RatingRow[]>([]);
+  useEffect(() => { api.get<RatingRow[]>('/users?type=ratings-all').then(setRatings); }, []);
+  return (
+    <div className="space-y-3">
+      {ratings.map(r => (
+        <div key={r.id} className="card flex items-center justify-between gap-4">
+          <div>
+            <p className="font-medium text-sm">{r.laName} <span className="text-ink/40 font-normal">· {r.laMajor}</span></p>
+            <StarRating value={r.stars} readonly size={14} />
+            {r.comment && <p className="text-xs text-ink/60 mt-1">{r.comment}</p>}
+          </div>
+          <span className="text-xs text-ink/40 flex-shrink-0">{new Date(r.createdAt).toLocaleDateString('ja-JP')}</span>
+        </div>
+      ))}
+      {ratings.length === 0 && <p className="text-center text-sm text-ink/40 py-8">評価データがありません</p>}
+    </div>
+  );
+}
